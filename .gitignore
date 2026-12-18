@@ -1,9 +1,14 @@
-/target
-**/*.rs.bk
-/settings.ron
-/out
-.DS_Store
-node_modules
+# Dependencies and build outputs
+node_modules/
+dist/
+dist-web/
+.vite/
+coverage/
+*.nimiapp
 
-# nix build output path
-/result
+# Local & editor artifacts
+.nimi/local/
+.local/
+.DS_Store
+Thumbs.db
+*.log

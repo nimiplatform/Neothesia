@@ -1,46 +1,28 @@
-![Neothesia Baner](https://github.com/user-attachments/assets/383438e5-80cd-49d2-af30-85afe5d79c6b)
+# Neothesia (Nimi Local-First Edition)
 
+Local-first falling-notes MIDI piano practice studio adapted from upstream [PolyMeilex/Neothesia](https://github.com/PolyMeilex/Neothesia) (baseline commit `75f277a`, GPL-3.0) for Nimi v2 (`managed-web` + `web`).
 
-# Neothesia
+## Features
 
-Neothesia is a cross-platform MIDI visualizer build in Rust.
-It helps people to quickly learn how to play piano.
-It takes music notes from a MIDI file as an input and displays them as colorful falling blocks on a virtual piano.
+- **Real Binary Standard MIDI File (`.mid`, SMF Format 0 & 1)** parser and Format 1 serializer (`src/core/midi.ts`).
+- **60fps HTML5 Canvas Piano Roll Waterfall** (`#0d0f17` concert stage, luminous cyan right-hand / coral-magenta left-hand bars, octave/measure gridlines, hit ripples, note labels).
+- **Playable 61-Key Virtual Piano (`C2`–`C7`)** with mouse/touch input, computer keyboard mapping (`A W S E D F T G Y H U J K`, `Z`/`X` octave shift), optional Web MIDI API device listener, and polyphonic Web Audio piano synthesizer (`src/core/synth.ts`).
+- **4 Curated Polyphonic Built-in Pieces**: *Bach Prelude in C Major BWV 846*, *Chopin Nocturne Op. 9 No. 2 Excerpt*, *Gymnopédie No. 1*, and *Jazz II–V–I Voicing Etude*.
+- **Practice Tools**: Tempo scaling (`40% – 125%`), Hand Isolation (`Both | Right Hand | Left Hand`), Wait-for-Note Practice Mode, A–B Measure Loop, live deterministic chord detector, local accuracy log, and `.mid` / JSON export.
+- **Non-Intrusive Nimi v2 Integration**: On-demand AI Piano Etude & Fingering Coach (`piano_coach` slot) and passive `io.github.nimiplatform.neothesia.songs.v1` integration provider (`songs.list`, `songs.add_etude`).
 
-Opensource Synthesia was abandoned in favour of [closed source commercial project](https://www.synthesiagame.com/)  
-The goal of this project is to bring Opensource Synthesia back to life, and make it look and work as good (or even better) than commercial Synthesia.
+## Development
 
-If you have any questions, feel free to join my Discord
+```bash
+pnpm install
+pnpm exec nimi-app sync
+pnpm run dev:web
+pnpm test
+pnpm run build && pnpm run build:web
+pnpm exec nimi-app check --json
+pnpm exec nimi-app pack --target desktop-universal --json
+```
 
-[<img alt="Discord" src="https://img.shields.io/discord/273176778946641920?logo=discord&style=for-the-badge&color=%23a051ee">](https://discord.gg/sgeZuVA)
+## License
 
-## Screenshots
-
-![image](https://github.com/PolyMeilex/Neothesia/assets/20758186/65483bab-0b74-4fd4-90b1-fdd00508b676)
-
-[![Video](https://github.com/PolyMeilex/Neothesia/assets/20758186/dc564433-aade-4430-b137-5f90000ae9e0)](https://youtu.be/ReE9nVuMCSE)
-
-|![settings](https://github.com/PolyMeilex/Neothesia/assets/20758186/e38642e2-6118-4931-9964-a1df27a36db9)|![track selection](https://github.com/PolyMeilex/Neothesia/assets/20758186/2309d970-0234-45ff-a9f4-105ff08514af)|
-|--|--|
-
-[Video](https://youtu.be/ReE9nVuMCSE)
-
-## Download
-
-<a href="https://flathub.org/apps/details/com.github.polymeilex.neothesia"><img width="240" alt="Download on Flathub" src="https://flathub.org/assets/badges/flathub-badge-en.png"/></a>
-
-Arch Linux (**Unofficial AUR** built from source, maintained by @zayn7lie): <https://aur.archlinux.org/packages/neothesia>
-
-All binary releases:
-[https://github.com/PolyMeilex/Neothesia/releases](https://github.com/PolyMeilex/Neothesia/releases)
-
-## FAQ
-
-- [FAQ](https://polymeilex.github.io/Neothesia/pages/installation.html)
-- [Video encoding](https://polymeilex.github.io/Neothesia/pages/video-encoding.html)
-
-## Thanks to
-
-- [WGPU](https://wgpu.rs/)
-- [Linthesia](https://github.com/linthesia/linthesia)
-- [Synthesia](https://github.com/johndpope/pianogame)
+Preserves upstream GNU General Public License v3.0 — see [LICENSE](./LICENSE).
