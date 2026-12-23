@@ -1,6 +1,6 @@
 # Neothesia — Falling-Notes Piano Practice Studio
 
-Neothesia is a local-first falling-notes MIDI piano visualizer and practice studio inspired by the open-source Neothesia project. Load standard `.mid` piano pieces (including multi-tempo maps and CC 64 sustain pedal events) or play the built-in repertoire on a 60fps neon waterfall above a full 88-key concert grand piano (`A0`–`C8`, with optional compact 61-key view) using Web Audio hardware-clock lookahead synthesis, live chord detection, hand isolation, Wait-for-Note practice mode, A–B measure looping, and an optional on-demand **AI Piano Etude & Fingering Coach** powered by Nimi Runtime.
+Neothesia is a local-first falling-notes MIDI piano visualizer and practice studio built as a clean TypeScript, HTML5 Canvas, and Web Audio implementation of the open-source Neothesia MIDI piano practice workflow (rather than a compiled Rust/wgpu port of the upstream desktop binary). Load standard `.mid` piano pieces (including multi-tempo maps and CC 64 sustain pedal events) or play the built-in repertoire on a 60fps neon waterfall above a full 88-key concert grand piano (`A0`–`C8`, with optional compact 61-key view) using Web Audio hardware-clock lookahead synthesis, live chord detection, hand isolation, Wait-for-Note practice mode, A–B measure looping, and an optional on-demand **AI Piano Etude & Fingering Coach** powered by Nimi Runtime.
 
 ## First Steps
 
@@ -32,6 +32,7 @@ When connected to Nimi Runtime, Neothesia passively exposes the local integratio
 
 ## Limitations
 
+- This Nimi App is a clean TypeScript, HTML5 Canvas, and Web Audio implementation of Neothesia's falling-notes MIDI practice workflow; it does not embed or compile the upstream Rust/wgpu desktop renderer.
 - Audio synthesis uses a lightweight built-in Web Audio polyphonic piano engine rather than multi-gigabyte SF2 soundfonts.
 - Hardware MIDI input relies on the browser Web MIDI API and is only available in browsers/hosts that grant MIDI device access; mouse/touch and computer-keyboard input work everywhere.
 - Clearing browser site storage removes locally imported MIDIs, AI etudes, and practice logs unless you have exported `.mid` files or a JSON library backup.
