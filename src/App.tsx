@@ -20,6 +20,7 @@ import { SongLibrarySidebar } from '@/components/SongLibrarySidebar';
 import { WaterfallCanvas } from '@/components/WaterfallCanvas';
 import { getStrings } from '@/core/i18n';
 import { parseStandardMidiFile, serializeStandardMidiFile } from '@/core/midi';
+import { planLookaheadNotes } from '@/core/scheduler';
 import {
   exportLibraryJson,
   importLibraryJson,
@@ -30,11 +31,12 @@ import { attachWebMidiInput, PianoSynth, type WebMidiStatus } from '@/core/synth
 import {
   advancePlaybackBeat,
   beatsPerMeasure,
-  beatsToSeconds,
+  beatToSecondsWithTempoMap,
   clampLoopRange,
   clampTempoPercent,
   detectChord,
   findWaitModePendingNotes,
+  getBpmAtBeat,
   getSongDurationBeats,
   getSongMeasureCount,
   mapComputerKeyToMidi,
@@ -103,6 +105,8 @@ export function App({ initialState, requireRuntimeFn, shell }: AppProps = {}) {
   const [activeUserMidis, setActiveUserMidis] = useState<Set<number>>(() => new Set());
   const [waitingNotes, setWaitingNotes] = useState<readonly NoteEvent[]>([]);
   const [importError, setImportError] = useState<string | null>(null);
+  const [sustainPedalActive, setSustainPedalActive] = useState(false);
+  const [aiSessionResetEpoch, setAiSessionResetEpoch] = useState(0);
   const [webMidiStatus, setWebMidiStatus] = useState<WebMidiStatus>({
     supported: false,
     devices: [],
@@ -168,10 +172,14 @@ export function App({ initialState, requireRuntimeFn, shell }: AppProps = {}) {
     setLoop((prev) => clampLoopRange(prev, totalMeasures));
   }, [totalMeasures]);
 
-  // Passive Nimi Shell lifecycle: retains all local songs, MIDIs, and logs on transient disconnect
+  // Passive Nimi Shell 0.28.0 lifecycle: preserves local practice session & songs
+  // on transient disconnect; clears ephemeral AI coaching state on revocation/sign-out/switch.
   useEffect(() => {
     return attachPassiveNimiLifecycle({
       shell,
+      onAccountSessionCleared: () => {
+        setAiSessionResetEpoch((n) => n + 1);
+      },
     });
   }, [shell]);
 
@@ -301,12 +309,16 @@ export function App({ initialState, requireRuntimeFn, shell }: AppProps = {}) {
     });
   }, []);
 
-  // Optional browser Web MIDI API hardware input listener
+  // Optional browser Web MIDI API hardware input listener (notes + CC 64 sustain pedal)
   useEffect(() => {
     let cleanup: (() => void) | null = null;
     void attachWebMidiInput({
       onNoteOn: handleUserNoteOn,
       onNoteOff: handleUserNoteOff,
+      onSustainChange: (down) => {
+        setSustainPedalActive(down);
+        synthRef.current?.setSustainPedal(down);
+      },
       onStatusChange: setWebMidiStatus,
     }).then((dispose) => {
       cleanup = dispose;
@@ -346,16 +358,18 @@ export function App({ initialState, requireRuntimeFn, shell }: AppProps = {}) {
 
       const lower = event.key.toLowerCase();
       if (lower === 'z') {
-        setBaseOctave((o) => Math.max(2, o - 1));
+        const minOct = persistedRef.current.keyboardRange === '88' ? 1 : 2;
+        setBaseOctave((o) => Math.max(minOct, o - 1));
         return;
       }
       if (lower === 'x') {
-        setBaseOctave((o) => Math.min(6, o + 1));
+        const maxOct = persistedRef.current.keyboardRange === '88' ? 7 : 6;
+        setBaseOctave((o) => Math.min(maxOct, o + 1));
         return;
       }
 
       if (event.repeat || heldKeys.has(lower)) return;
-      const midi = mapComputerKeyToMidi(lower, baseOctave);
+      const midi = mapComputerKeyToMidi(lower, baseOctave, persistedRef.current.keyboardRange);
       if (midi !== null) {
         heldKeys.add(lower);
         handleUserNoteOn(midi, 96);
@@ -366,7 +380,7 @@ export function App({ initialState, requireRuntimeFn, shell }: AppProps = {}) {
       const lower = event.key.toLowerCase();
       if (!heldKeys.has(lower)) return;
       heldKeys.delete(lower);
-      const midi = mapComputerKeyToMidi(lower, baseOctave);
+      const midi = mapComputerKeyToMidi(lower, baseOctave, persistedRef.current.keyboardRange);
       if (midi !== null) {
         handleUserNoteOff(midi);
       }
@@ -380,16 +394,47 @@ export function App({ initialState, requireRuntimeFn, shell }: AppProps = {}) {
     };
   }, [baseOctave, handleUserNoteOn, handleUserNoteOff, resetPlaybackTracking, totalBeats]);
 
-  // 60fps requestAnimationFrame playback & note-trigger loop
+  // AudioContext hardware-clock lookahead scheduler + monotonic visual sync loop
+  // Honoring full SMF tempoMap, CC 64 sustain durations, A-B loop, and Wait-for-Note mode.
   useEffect(() => {
     if (!isPlaying) return;
 
+    const LOOKAHEAD_SEC = 0.14;
     let rafId = 0;
-    let lastTs = performance.now();
+    let lastAudioClock: number | null = synthRef.current?.getCurrentTime() ?? null;
+    let lastPerfMs = performance.now();
 
-    const tick = (now: number) => {
-      const deltaSec = Math.min(0.08, Math.max(0, (now - lastTs) / 1000));
-      lastTs = now;
+    const scheduleUpcomingOnAudioClock = (beatNow: number) => {
+      const audioTime = synthRef.current?.getCurrentTime();
+      const clockSec = audioTime ?? performance.now() / 1000;
+      const planned = planLookaheadNotes({
+        song: activeSong,
+        currentBeat: beatNow,
+        audioNowSec: clockSec,
+        lookaheadSec: LOOKAHEAD_SEC,
+        tempoPercent: persistedRef.current.tempoPercent,
+        handMode: persistedRef.current.handMode,
+        waitMode: persistedRef.current.waitMode,
+        totalBeats,
+        loop,
+        scheduledNoteIds: triggeredNoteIdsRef.current,
+      });
+      for (const req of planned) {
+        synthRef.current?.scheduleNote(req);
+      }
+    };
+
+    const advanceClockAndSync = () => {
+      const audioNow = synthRef.current?.getCurrentTime() ?? null;
+      const perfNow = performance.now();
+      let deltaSec: number;
+      if (audioNow !== null && lastAudioClock !== null && audioNow >= lastAudioClock) {
+        deltaSec = Math.min(0.25, audioNow - lastAudioClock);
+      } else {
+        deltaSec = Math.min(0.25, Math.max(0, (perfNow - lastPerfMs) / 1000));
+      }
+      lastAudioClock = audioNow;
+      lastPerfMs = perfNow;
 
       const prevBeat = currentBeatRef.current;
 
@@ -404,8 +449,7 @@ export function App({ initialState, requireRuntimeFn, shell }: AppProps = {}) {
         );
         if (pending.length > 0) {
           setWaitingNotes(pending);
-          rafId = requestAnimationFrame(tick);
-          return;
+          return false;
         }
         setWaitingNotes((curr) => (curr.length > 0 ? [] : curr));
       }
@@ -414,6 +458,7 @@ export function App({ initialState, requireRuntimeFn, shell }: AppProps = {}) {
         currentBeat: prevBeat,
         deltaSec,
         bpm: activeSong.bpm,
+        tempoMap: activeSong.tempoMap,
         tempoPercent: persistedRef.current.tempoPercent,
         totalBeats,
         loop,
@@ -423,45 +468,46 @@ export function App({ initialState, requireRuntimeFn, shell }: AppProps = {}) {
       if (step.wrapped) {
         triggeredNoteIdsRef.current.clear();
         satisfiedWaitIdsRef.current.clear();
-      }
-
-      // Trigger notes crossed in [prevBeat, step.beat]
-      const windowStart = step.wrapped ? step.beat - 0.05 : prevBeat - 0.02;
-      const windowEnd = step.beat + 0.02;
-      for (const note of activeSong.notes) {
-        if (triggeredNoteIdsRef.current.has(note.id)) continue;
-        if (note.startBeat >= windowStart && note.startBeat <= windowEnd) {
-          const isPracticeHand = noteMatchesHandMode(note, persistedRef.current.handMode);
-          // In Wait-for-Note mode, auto-play accompaniment hand while practice hand is user-played
-          const shouldAutoSound = persistedRef.current.waitMode ? !isPracticeHand : isPracticeHand;
-          if (shouldAutoSound) {
-            triggeredNoteIdsRef.current.add(note.id);
-            const durSec = beatsToSeconds(
-              note.durationBeats,
-              activeSong.bpm,
-              persistedRef.current.tempoPercent,
-            );
-            synthRef.current?.noteOn(note.midi, note.velocity, durSec);
-          } else if (!persistedRef.current.waitMode) {
-            triggeredNoteIdsRef.current.add(note.id);
-          }
-        }
+        synthRef.current?.stopScheduledVoices();
       }
 
       currentBeatRef.current = step.beat;
       setCurrentBeat(step.beat);
+      scheduleUpcomingOnAudioClock(step.beat);
 
       if (step.reachedEnd) {
         setIsPlaying(false);
         recordPracticeSession(activeSong, sessionHitsRef.current);
-        return;
+        return true;
       }
 
+      return false;
+    };
+
+    // Prime initial lookahead window immediately at playback start
+    scheduleUpcomingOnAudioClock(currentBeatRef.current);
+
+    // 25ms hardware lookahead timer prevents frame drops / background throttling jitter
+    const schedulerInterval = window.setInterval(() => {
+      if (!isPlayingRef.current) return;
+      const ended = advanceClockAndSync();
+      if (ended) {
+        window.clearInterval(schedulerInterval);
+      }
+    }, 25);
+
+    const tick = () => {
+      if (!isPlayingRef.current) return;
+      const ended = advanceClockAndSync();
+      if (ended) return;
       rafId = requestAnimationFrame(tick);
     };
 
     rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      window.clearInterval(schedulerInterval);
+      cancelAnimationFrame(rafId);
+    };
   }, [activeSong, isPlaying, loop, recordPracticeSession, totalBeats]);
 
   // Compute currently sounding playback keys for keyboard illumination + chord detector
@@ -602,9 +648,33 @@ export function App({ initialState, requireRuntimeFn, shell }: AppProps = {}) {
   };
 
   const currentMeasure = Math.min(totalMeasures, Math.floor(currentBeat / measureBeats) + 1);
-  const elapsedSec = beatsToSeconds(currentBeat, activeSong.bpm, persisted.tempoPercent);
-  const totalSec = beatsToSeconds(totalBeats, activeSong.bpm, persisted.tempoPercent);
-  const effectiveBpm = Math.round(activeSong.bpm * (persisted.tempoPercent / 100));
+  const elapsedSec = beatToSecondsWithTempoMap(
+    currentBeat,
+    activeSong.bpm,
+    activeSong.tempoMap,
+    persisted.tempoPercent,
+  );
+  const totalSec = beatToSecondsWithTempoMap(
+    totalBeats,
+    activeSong.bpm,
+    activeSong.tempoMap,
+    persisted.tempoPercent,
+  );
+  const currentBpm = getBpmAtBeat(currentBeat, activeSong.bpm, activeSong.tempoMap);
+  const effectiveBpm = Math.round(currentBpm * (persisted.tempoPercent / 100));
+
+  const playbackSustainDown = useMemo(() => {
+    if (!activeSong.sustainEvents || activeSong.sustainEvents.length === 0) return false;
+    let down = false;
+    for (const ev of activeSong.sustainEvents) {
+      if (ev.beat <= currentBeat + 0.02) {
+        down = ev.down;
+      } else {
+        break;
+      }
+    }
+    return down;
+  }, [activeSong.sustainEvents, currentBeat]);
 
   return (
     <div className="h-full w-full flex flex-col overflow-hidden">
@@ -943,6 +1013,15 @@ export function App({ initialState, requireRuntimeFn, shell }: AppProps = {}) {
                 </div>
               )}
 
+              {(sustainPedalActive || playbackSustainDown) && (
+                <div
+                  data-testid="neo-sustain-indicator"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[10px] font-bold neo-mono"
+                >
+                  <span>Ped · CC64</span>
+                </div>
+              )}
+
               {webMidiStatus.devices.length > 0 && (
                 <div className="hidden lg:inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 text-[10px] neo-mono">
                   <span>{strings.webMidiConnected}:</span>
@@ -967,6 +1046,21 @@ export function App({ initialState, requireRuntimeFn, shell }: AppProps = {}) {
                   Live
                 </span>
               </div>
+
+              <button
+                type="button"
+                data-testid="neo-keyboard-range-toggle"
+                onClick={() =>
+                  setPersisted((prev) => ({
+                    ...prev,
+                    keyboardRange: prev.keyboardRange === '88' ? '61' : '88',
+                  }))
+                }
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-sky-400/60 text-sky-300 bg-sky-500/10 cursor-pointer neo-mono"
+                title="Switch between full 88-key (A0–C8) and compact 61-key (C2–C7) layout"
+              >
+                <span>{persisted.keyboardRange}K</span>
+              </button>
 
               <button
                 type="button"
@@ -1029,6 +1123,7 @@ export function App({ initialState, requireRuntimeFn, shell }: AppProps = {}) {
           {/* 60fps Falling-Notes Piano Roll Waterfall */}
           <WaterfallCanvas
             song={activeSong}
+            keyboardRange={persisted.keyboardRange}
             currentBeat={currentBeat}
             totalBeats={totalBeats}
             handMode={persisted.handMode}
@@ -1040,8 +1135,9 @@ export function App({ initialState, requireRuntimeFn, shell }: AppProps = {}) {
             onScrubBeat={handleScrubBeat}
           />
 
-          {/* Interactive Playable 61-Key Piano */}
+          {/* Interactive Playable 88-Key / 61-Key Piano */}
           <PianoKeyboard
+            keyboardRange={persisted.keyboardRange}
             activePlaybackHands={activePlaybackHands}
             activeUserMidis={activeUserMidis}
             waitingMidis={waitingMidis}
@@ -1059,6 +1155,7 @@ export function App({ initialState, requireRuntimeFn, shell }: AppProps = {}) {
         activeSong={activeSong}
         locale={persisted.locale}
         strings={strings}
+        sessionResetEpoch={aiSessionResetEpoch}
         requireRuntimeFn={requireRuntimeFn}
         onClose={() => setAiDrawerOpen(false)}
         onApplyEtude={handleApplyAiEtude}

@@ -27,6 +27,7 @@ export interface AiCoachDrawerProps {
   readonly activeSong: PianoSong;
   readonly locale: Locale;
   readonly strings: NeothesiaStrings;
+  readonly sessionResetEpoch?: number;
   readonly requireRuntimeFn?: RequireRuntimeFn;
   readonly onClose: () => void;
   readonly onApplyEtude: (song: PianoSong) => void;
@@ -37,6 +38,7 @@ export function AiCoachDrawer({
   activeSong,
   locale,
   strings,
+  sessionResetEpoch = 0,
   requireRuntimeFn,
   onClose,
   onApplyEtude,
@@ -48,6 +50,19 @@ export function AiCoachDrawer({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [applied, setApplied] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (sessionResetEpoch === 0) return;
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
+    setIsGenerating(false);
+    setStreamPreview('');
+    setDraft(null);
+    setErrorMessage(null);
+    setApplied(false);
+  }, [sessionResetEpoch]);
 
   useEffect(() => {
     if (!open && abortRef.current) {

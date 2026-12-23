@@ -1,15 +1,18 @@
 import type {
   ChordDetectionResult,
+  KeyboardRange,
   LoopRange,
   NoteEvent,
   PianoKeyGeometry,
   PianoSong,
   PracticeHandMode,
+  TempoChange,
 } from './types';
 
+/** Standard 88-key concert grand piano MIDI range: A0 (21) through C8 (108) */
 export const PIANO_MIN_MIDI = 21; // A0
 export const PIANO_MAX_MIDI = 108; // C8
-/** 61-key interactive keyboard range: C2 (36) through C7 (96) */
+/** Compact 61-key keyboard viewport range: C2 (36) through C7 (96) */
 export const KEYBOARD_START_MIDI = 36;
 export const KEYBOARD_END_MIDI = 96;
 
@@ -75,12 +78,13 @@ export function midiToFrequency(midi: number): number {
 }
 
 /**
- * Builds normalized horizontal geometry for the 61-key piano (C2..C7) so the
- * HTML5 Canvas waterfall and interactive keyboard align pixel-for-pixel.
+ * Builds normalized horizontal geometry for any MIDI piano range (default full
+ * 88-key concert grand A0..C8) so the HTML5 Canvas waterfall and interactive
+ * keyboard align pixel-for-pixel.
  */
 export function buildPianoKeyboardGeometry(
-  startMidi: number = KEYBOARD_START_MIDI,
-  endMidi: number = KEYBOARD_END_MIDI,
+  startMidi: number = PIANO_MIN_MIDI,
+  endMidi: number = PIANO_MAX_MIDI,
 ): readonly PianoKeyGeometry[] {
   const whiteKeys: number[] = [];
   for (let m = startMidi; m <= endMidi; m += 1) {
@@ -135,23 +139,49 @@ export function buildPianoKeyboardGeometry(
   return keys;
 }
 
+/** Full 88-key concert piano geometry: A0 (21) through C8 (108) — 52 white, 36 black */
+export const KEYBOARD_88_GEOMETRY: readonly PianoKeyGeometry[] = buildPianoKeyboardGeometry(
+  PIANO_MIN_MIDI,
+  PIANO_MAX_MIDI,
+);
+
+/** Compact 61-key piano geometry: C2 (36) through C7 (96) */
 export const KEYBOARD_61_GEOMETRY: readonly PianoKeyGeometry[] = buildPianoKeyboardGeometry(
   KEYBOARD_START_MIDI,
   KEYBOARD_END_MIDI,
 );
 
-const GEOMETRY_MAP = new Map<number, PianoKeyGeometry>(
+const GEOMETRY_88_MAP = new Map<number, PianoKeyGeometry>(
+  KEYBOARD_88_GEOMETRY.map((k) => [k.midi, k]),
+);
+
+const GEOMETRY_61_MAP = new Map<number, PianoKeyGeometry>(
   KEYBOARD_61_GEOMETRY.map((k) => [k.midi, k]),
 );
 
-export function getKeyGeometry(midi: number): PianoKeyGeometry | null {
-  const exact = GEOMETRY_MAP.get(Math.round(midi));
+export function getKeyboardGeometry(range: KeyboardRange = '88'): readonly PianoKeyGeometry[] {
+  return range === '61' ? KEYBOARD_61_GEOMETRY : KEYBOARD_88_GEOMETRY;
+}
+
+/**
+ * Resolves exact key geometry for a MIDI pitch.
+ * In default 88-key mode (`A0..C8`, MIDI 21–108), every standard piano pitch maps
+ * 1:1 with zero octave folding or clipping.
+ */
+export function getKeyGeometry(
+  midi: number,
+  range: KeyboardRange = '88',
+): PianoKeyGeometry | null {
+  const rounded = Math.round(midi);
+  if (range === '88') {
+    return GEOMETRY_88_MAP.get(rounded) ?? null;
+  }
+  const exact = GEOMETRY_61_MAP.get(rounded);
   if (exact) return exact;
-  // Fold extreme notes outside C2..C7 into the closest octave edge so they stay visible
-  let folded = Math.round(midi);
+  let folded = rounded;
   while (folded < KEYBOARD_START_MIDI) folded += 12;
   while (folded > KEYBOARD_END_MIDI) folded -= 12;
-  return GEOMETRY_MAP.get(folded) ?? null;
+  return GEOMETRY_61_MAP.get(folded) ?? null;
 }
 
 /**
@@ -198,12 +228,20 @@ export const SEMITONE_TO_KEY_LABEL: Readonly<Record<number, string>> = {
   16: ';',
 };
 
-export function mapComputerKeyToMidi(key: string, baseOctave: number = 4): number | null {
+export function mapComputerKeyToMidi(
+  key: string,
+  baseOctave: number = 4,
+  range: KeyboardRange = '88',
+): number | null {
   const semitone = COMPUTER_KEY_TO_SEMITONE[key.toLowerCase()];
   if (semitone === undefined) return null;
-  const clampedOctave = Math.max(2, Math.min(6, Math.round(baseOctave)));
+  const minOctave = range === '88' ? 1 : 2;
+  const maxOctave = range === '88' ? 7 : 6;
+  const clampedOctave = Math.max(minOctave, Math.min(maxOctave, Math.round(baseOctave)));
   const midi = (clampedOctave + 1) * 12 + semitone;
-  return midi >= KEYBOARD_START_MIDI && midi <= KEYBOARD_END_MIDI ? midi : null;
+  const minMidi = range === '88' ? PIANO_MIN_MIDI : KEYBOARD_START_MIDI;
+  const maxMidi = range === '88' ? PIANO_MAX_MIDI : KEYBOARD_END_MIDI;
+  return midi >= minMidi && midi <= maxMidi ? midi : null;
 }
 
 interface ChordTemplate {
@@ -326,7 +364,6 @@ export function detectChord(midiNotes: readonly number[]): ChordDetectionResult 
       }
       if (!exact) continue;
       const isRootPosition = candidateRoot === bassPc;
-      // Strongly prefer root position over slash inversions, then lower template priority
       const score = (isRootPosition ? 0 : 100) + template.priority;
       if (!bestMatch || score < bestMatch.score) {
         bestMatch = {
@@ -351,7 +388,6 @@ export function detectChord(midiNotes: readonly number[]): ChordDetectionResult 
     };
   }
 
-  // Fallback: show pitch-class cluster cleanly
   const pcNames = pitchClasses.map((pc) => SHARP_NAMES[pc]!);
   return {
     name: pcNames.join(' · '),
@@ -369,13 +405,174 @@ export function beatsPerMeasure(timeSignature: readonly [number, number]): numbe
 }
 
 export function beatsToSeconds(beats: number, bpm: number, tempoPercent: number = 100): number {
-  const effectiveBpm = Math.max(20, bpm) * (clampTempoPercent(tempoPercent) / 100);
+  const effectiveBpm = Math.max(10, bpm) * (clampTempoPercent(tempoPercent) / 100);
   return (beats * 60) / effectiveBpm;
 }
 
 export function secondsToBeats(seconds: number, bpm: number, tempoPercent: number = 100): number {
-  const effectiveBpm = Math.max(20, bpm) * (clampTempoPercent(tempoPercent) / 100);
+  const effectiveBpm = Math.max(10, bpm) * (clampTempoPercent(tempoPercent) / 100);
   return (seconds * effectiveBpm) / 60;
+}
+
+/**
+ * Returns a normalized, monotonically sorted tempo map anchored at beat 0.
+ */
+export function normalizeTempoMap(
+  fallbackBpm: number,
+  tempoMap?: readonly TempoChange[],
+): readonly TempoChange[] {
+  const safeFallback = Math.max(10, Math.min(480, Number.isFinite(fallbackBpm) ? fallbackBpm : 120));
+  if (!tempoMap || tempoMap.length === 0) {
+    return [
+      {
+        beat: 0,
+        bpm: safeFallback,
+        usPerQuarter: Math.round(60_000_000 / safeFallback),
+      },
+    ];
+  }
+
+  const valid = tempoMap
+    .filter(
+      (entry) =>
+        Number.isFinite(entry.beat) &&
+        entry.beat >= 0 &&
+        Number.isFinite(entry.bpm) &&
+        entry.bpm > 0,
+    )
+    .map((entry) => {
+      const bpm = Math.max(10, Math.min(480, entry.bpm));
+      const usPerQuarter =
+        Number.isFinite(entry.usPerQuarter) && entry.usPerQuarter > 0
+          ? Math.round(entry.usPerQuarter)
+          : Math.round(60_000_000 / bpm);
+      return { beat: entry.beat, bpm, usPerQuarter };
+    })
+    .sort((a, b) => a.beat - b.beat);
+
+  if (valid.length === 0) {
+    return [
+      {
+        beat: 0,
+        bpm: safeFallback,
+        usPerQuarter: Math.round(60_000_000 / safeFallback),
+      },
+    ];
+  }
+
+  // Deduplicate identical beat points (keep latest event at same beat per SMF spec)
+  const deduped: TempoChange[] = [];
+  for (const entry of valid) {
+    const prev = deduped.at(-1);
+    if (prev && Math.abs(prev.beat - entry.beat) < 1e-9) {
+      deduped[deduped.length - 1] = entry;
+    } else {
+      deduped.push(entry);
+    }
+  }
+
+  if (deduped[0]!.beat > 0) {
+    deduped.unshift({
+      beat: 0,
+      bpm: safeFallback,
+      usPerQuarter: Math.round(60_000_000 / safeFallback),
+    });
+  }
+
+  return deduped;
+}
+
+export function getBpmAtBeat(
+  beat: number,
+  fallbackBpm: number,
+  tempoMap?: readonly TempoChange[],
+): number {
+  const map = normalizeTempoMap(fallbackBpm, tempoMap);
+  const target = Math.max(0, beat);
+  let active = map[0]!.bpm;
+  for (const entry of map) {
+    if (entry.beat <= target + 1e-9) {
+      active = entry.bpm;
+    } else {
+      break;
+    }
+  }
+  return active;
+}
+
+/**
+ * Integrates musical beats to elapsed wall-clock seconds across all SMF Set Tempo
+ * changes and user tempo scaling (`tempoPercent`).
+ */
+export function beatToSecondsWithTempoMap(
+  beat: number,
+  fallbackBpm: number,
+  tempoMap?: readonly TempoChange[],
+  tempoPercent: number = 100,
+): number {
+  const targetBeat = Math.max(0, beat);
+  const scale = clampTempoPercent(tempoPercent) / 100;
+  const map = normalizeTempoMap(fallbackBpm, tempoMap);
+
+  let totalSec = 0;
+  for (let i = 0; i < map.length; i += 1) {
+    const segStart = map[i]!.beat;
+    if (targetBeat <= segStart) break;
+    const segEnd = i + 1 < map.length ? Math.min(targetBeat, map[i + 1]!.beat) : targetBeat;
+    const segBeats = Math.max(0, segEnd - segStart);
+    const effectiveBpm = map[i]!.bpm * scale;
+    totalSec += (segBeats * 60) / effectiveBpm;
+  }
+  return totalSec;
+}
+
+/**
+ * Exact inverse of `beatToSecondsWithTempoMap`: converts elapsed wall-clock
+ * seconds into the corresponding musical beat across multi-tempo segments.
+ */
+export function secondsToBeatWithTempoMap(
+  seconds: number,
+  fallbackBpm: number,
+  tempoMap?: readonly TempoChange[],
+  tempoPercent: number = 100,
+): number {
+  const targetSec = Math.max(0, seconds);
+  const scale = clampTempoPercent(tempoPercent) / 100;
+  const map = normalizeTempoMap(fallbackBpm, tempoMap);
+
+  let remainingSec = targetSec;
+  for (let i = 0; i < map.length; i += 1) {
+    const segStart = map[i]!.beat;
+    const effectiveBpm = map[i]!.bpm * scale;
+    const nextEntry = map[i + 1];
+    if (!nextEntry) {
+      return segStart + (remainingSec * effectiveBpm) / 60;
+    }
+    const segBeats = Math.max(0, nextEntry.beat - segStart);
+    const segSec = (segBeats * 60) / effectiveBpm;
+    if (remainingSec <= segSec) {
+      return segStart + (remainingSec * effectiveBpm) / 60;
+    }
+    remainingSec -= segSec;
+  }
+  return 0;
+}
+
+export function noteDurationToSecondsWithTempoMap(
+  startBeat: number,
+  durationBeats: number,
+  fallbackBpm: number,
+  tempoMap?: readonly TempoChange[],
+  tempoPercent: number = 100,
+): number {
+  const t0 = beatToSecondsWithTempoMap(startBeat, fallbackBpm, tempoMap, tempoPercent);
+  const t1 = beatToSecondsWithTempoMap(
+    startBeat + Math.max(0, durationBeats),
+    fallbackBpm,
+    tempoMap,
+    tempoPercent,
+  );
+  return Math.max(0.03, t1 - t0);
 }
 
 export function getSongDurationBeats(song: Pick<PianoSong, 'notes' | 'timeSignature'>): number {
@@ -383,7 +580,7 @@ export function getSongDurationBeats(song: Pick<PianoSong, 'notes' | 'timeSignat
   if (song.notes.length === 0) return measureBeats * 4;
   let maxEnd = 0;
   for (const n of song.notes) {
-    const end = n.startBeat + n.durationBeats;
+    const end = n.startBeat + Math.max(n.durationBeats, n.sustainDurationBeats ?? 0);
     if (end > maxEnd) maxEnd = end;
   }
   return Math.max(measureBeats, Math.ceil(maxEnd / measureBeats) * measureBeats);
@@ -425,13 +622,24 @@ export function advancePlaybackBeat(options: {
   readonly currentBeat: number;
   readonly deltaSec: number;
   readonly bpm: number;
+  readonly tempoMap?: readonly TempoChange[];
   readonly tempoPercent: number;
   readonly totalBeats: number;
   readonly loop: LoopRange;
   readonly timeSignature: readonly [number, number];
 }): { readonly beat: number; readonly wrapped: boolean; readonly reachedEnd: boolean } {
-  const deltaBeats = secondsToBeats(Math.max(0, options.deltaSec), options.bpm, options.tempoPercent);
-  let nextBeat = options.currentBeat + deltaBeats;
+  const currentSec = beatToSecondsWithTempoMap(
+    options.currentBeat,
+    options.bpm,
+    options.tempoMap,
+    options.tempoPercent,
+  );
+  const nextBeat = secondsToBeatWithTempoMap(
+    currentSec + Math.max(0, options.deltaSec),
+    options.bpm,
+    options.tempoMap,
+    options.tempoPercent,
+  );
   const loopBounds = resolveLoopBoundsBeats(options.loop, options.timeSignature, options.totalBeats);
 
   if (loopBounds) {

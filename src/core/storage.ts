@@ -1,8 +1,9 @@
 import { createBuiltinSongs } from './songs';
-import { clampMidi, clampTempoPercent } from './theory';
+import { clampMidi, clampTempoPercent, normalizeTempoMap } from './theory';
 import type {
   AppPersistedState,
   Hand,
+  KeyboardRange,
   Locale,
   NoteEvent,
   PianoSong,
@@ -10,6 +11,8 @@ import type {
   PracticeSessionLog,
   SongDifficulty,
   SongSource,
+  SustainEvent,
+  TempoChange,
 } from './types';
 
 export const STORAGE_KEY = 'neothesia.nimi.state.v1';
@@ -26,6 +29,7 @@ export function createDefaultState(): AppPersistedState {
     waitMode: false,
     showNoteLabels: true,
     showGuidelines: true,
+    keyboardRange: '88',
     locale: 'en',
   };
 }
@@ -68,15 +72,65 @@ function sanitizeNote(raw: unknown, index: number): NoteEvent | null {
       ? Math.round(r.finger)
       : undefined;
 
+  const sustainDurationBeats =
+    typeof r.sustainDurationBeats === 'number' &&
+    Number.isFinite(r.sustainDurationBeats) &&
+    r.sustainDurationBeats > durationBeats
+      ? Math.min(64, Math.round(r.sustainDurationBeats * 1000) / 1000)
+      : undefined;
+
   return {
     id: typeof r.id === 'string' && r.id.trim() ? r.id.trim() : `n-${index}-${midi}`,
     midi,
     startBeat,
     durationBeats,
+    ...(sustainDurationBeats !== undefined ? { sustainDurationBeats } : {}),
     hand: sanitizeHand(r.hand, midi),
     velocity,
     ...(finger !== undefined ? { finger } : {}),
   };
+}
+
+function sanitizeTempoMap(raw: unknown, fallbackBpm: number): readonly TempoChange[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const parsed: TempoChange[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const beat = typeof rec.beat === 'number' && Number.isFinite(rec.beat) && rec.beat >= 0 ? rec.beat : -1;
+    const bpm = typeof rec.bpm === 'number' && Number.isFinite(rec.bpm) && rec.bpm > 0 ? rec.bpm : 0;
+    if (beat < 0 || bpm <= 0) continue;
+    const clampedBpm = Math.max(10, Math.min(480, bpm));
+    const usPerQuarter =
+      typeof rec.usPerQuarter === 'number' && Number.isFinite(rec.usPerQuarter) && rec.usPerQuarter > 0
+        ? Math.round(rec.usPerQuarter)
+        : Math.round(60_000_000 / clampedBpm);
+    parsed.push({ beat, bpm: clampedBpm, usPerQuarter });
+  }
+  return parsed.length > 0 ? normalizeTempoMap(fallbackBpm, parsed) : undefined;
+}
+
+function sanitizeSustainEvents(raw: unknown): readonly SustainEvent[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const parsed: SustainEvent[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const beat = typeof rec.beat === 'number' && Number.isFinite(rec.beat) && rec.beat >= 0 ? rec.beat : -1;
+    if (beat < 0) continue;
+    const value =
+      typeof rec.value === 'number' && Number.isFinite(rec.value)
+        ? Math.max(0, Math.min(127, Math.round(rec.value)))
+        : rec.down
+          ? 127
+          : 0;
+    const channel =
+      typeof rec.channel === 'number' && Number.isFinite(rec.channel)
+        ? Math.max(0, Math.min(15, Math.round(rec.channel)))
+        : 0;
+    parsed.push({ beat, down: value >= 64, value, channel });
+  }
+  return parsed.length > 0 ? parsed.sort((a, b) => a.beat - b.beat) : undefined;
 }
 
 export function sanitizeSong(raw: unknown): PianoSong | null {
@@ -99,6 +153,13 @@ export function sanitizeSong(raw: unknown): PianoSong | null {
     ? r.fingeringTips.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
     : undefined;
 
+  const bpm =
+    typeof r.bpm === 'number' && Number.isFinite(r.bpm)
+      ? Math.max(10, Math.min(480, Math.round(r.bpm)))
+      : 96;
+  const tempoMap = sanitizeTempoMap(r.tempoMap, bpm);
+  const sustainEvents = sanitizeSustainEvents(r.sustainEvents);
+
   return {
     id:
       typeof r.id === 'string' && r.id.trim()
@@ -106,10 +167,9 @@ export function sanitizeSong(raw: unknown): PianoSong | null {
         : `song-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     title: typeof r.title === 'string' && r.title.trim() ? r.title.trim() : 'Untitled Piece',
     composer: typeof r.composer === 'string' && r.composer.trim() ? r.composer.trim() : 'Unknown',
-    bpm:
-      typeof r.bpm === 'number' && Number.isFinite(r.bpm)
-        ? Math.max(40, Math.min(220, Math.round(r.bpm)))
-        : 96,
+    bpm,
+    ...(tempoMap ? { tempoMap } : {}),
+    ...(sustainEvents ? { sustainEvents } : {}),
     timeSignature: [tsNum, tsDen],
     keySignature:
       typeof r.keySignature === 'string' && r.keySignature.trim()
@@ -192,6 +252,7 @@ export function loadPersistedState(): AppPersistedState {
         ? parsed.handMode
         : 'both';
     const locale: Locale = parsed.locale === 'zh' ? 'zh' : 'en';
+    const keyboardRange: KeyboardRange = parsed.keyboardRange === '61' ? '61' : '88';
 
     return {
       songs,
@@ -204,6 +265,7 @@ export function loadPersistedState(): AppPersistedState {
       waitMode: Boolean(parsed.waitMode),
       showNoteLabels: parsed.showNoteLabels !== false,
       showGuidelines: parsed.showGuidelines !== false,
+      keyboardRange,
       locale,
     };
   } catch {

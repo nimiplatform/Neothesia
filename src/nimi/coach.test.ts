@@ -122,4 +122,39 @@ describe('AI Piano Etude & Fingering Coach (piano_coach)', () => {
 
     expect(outcome.status).toBe('connection-required');
   });
+
+  it('fails explicitly when the model stream truncates without emitting a completed event', async () => {
+    const mockRequire: RequireRuntimeFn = vi.fn(async () => ({
+      ok: true as const,
+      scope: {
+        signal: new AbortController().signal,
+        client: {
+          ai: {
+            text: {
+              streamTurn: async () => {
+                async function* gen() {
+                  yield {
+                    type: 'delta',
+                    text: JSON.stringify({
+                      title: 'Truncated Etude',
+                      bpm: 90,
+                      notes: [{ midi: 60, startBeat: 0, durationBeats: 1 }],
+                    }),
+                  };
+                }
+                return Object.assign(gen(), { cancel: async () => undefined });
+              },
+            },
+          },
+        },
+      },
+    })) as unknown as RequireRuntimeFn;
+
+    const outcome = await composeEtudeWithAi({
+      context: { goal: 'Short warmup' },
+      requireRuntimeFn: mockRequire,
+    });
+
+    expect(outcome.status).toBe('failed');
+  });
 });

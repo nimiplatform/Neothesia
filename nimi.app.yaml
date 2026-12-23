@@ -12,10 +12,10 @@ access_mode: guest-preview
 locales:
   en:
     display_name: Neothesia
-    summary: Local-first falling-notes MIDI piano studio with real .mid import/export, 60fps piano-roll waterfall, 61-key playable keyboard, Web Audio piano synth, Wait-for-Note mode, A-B loop, live chord detector, and on-demand AI Piano Coach.
+    summary: Local-first falling-notes MIDI piano studio with multi-tempo .mid import/export, CC64 sustain pedal, 88-key playable keyboard, AudioContext lookahead synth, Wait-for-Note mode, A-B loop, live chord detector, and on-demand AI Piano Coach.
   zh:
     display_name: Neothesia 钢琴瀑布流练习室
-    summary: 本地优先的钢琴瀑布流 MIDI 练习工作室，支持标准 .mid 导入导出、60fps 瀑布流渲染、61 键可弹奏虚拟钢琴、Web Audio 合成器、等待跟弹、A-B 循环、实时和弦识别以及按需 AI 钢琴练习曲与指法教练。
+    summary: 本地优先的钢琴瀑布流 MIDI 练习工作室，支持多速度标准 .mid 导入导出、CC64 延音踏板、88 键可弹奏虚拟钢琴、AudioContext 前瞻调度合成器、等待跟弹、A-B 循环、实时和弦识别以及按需 AI 钢琴练习曲与指法教练。
 app_access:
   - runtime.consume
   - integration.provide

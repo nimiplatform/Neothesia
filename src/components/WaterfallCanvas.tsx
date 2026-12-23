@@ -1,16 +1,23 @@
 import { useEffect, useRef } from 'react';
 import {
   beatsPerMeasure,
+  getKeyboardGeometry,
   getKeyGeometry,
-  KEYBOARD_61_GEOMETRY,
   midiToNoteName,
   noteMatchesHandMode,
   resolveLoopBoundsBeats,
 } from '@/core/theory';
-import type { LoopRange, NoteEvent, PianoSong, PracticeHandMode } from '@/core/types';
+import type {
+  KeyboardRange,
+  LoopRange,
+  NoteEvent,
+  PianoSong,
+  PracticeHandMode,
+} from '@/core/types';
 
 export interface WaterfallCanvasProps {
   readonly song: PianoSong;
+  readonly keyboardRange?: KeyboardRange;
   readonly currentBeat: number;
   readonly totalBeats: number;
   readonly handMode: PracticeHandMode;
@@ -48,6 +55,7 @@ function drawRoundedRect(
 
 export function WaterfallCanvas({
   song,
+  keyboardRange = '88',
   currentBeat,
   totalBeats,
   handMode,
@@ -65,6 +73,8 @@ export function WaterfallCanvas({
     const canvas = canvasRef.current;
     const container = containerRef.current;
     if (!canvas || !container) return;
+
+    const keyboardGeometry = getKeyboardGeometry(keyboardRange);
 
     const renderFrame = () => {
       const rect = container.getBoundingClientRect();
@@ -94,9 +104,9 @@ export function WaterfallCanvas({
       const pixelsPerBeat = height / VISIBLE_BEATS;
       const hitLineY = height - 4;
 
-      // 2. Subtle vertical octave & black-key lane columns
+      // 2. Subtle vertical octave & black-key lane columns aligned to active keyboard geometry
       if (showGuidelines) {
-        for (const key of KEYBOARD_61_GEOMETRY) {
+        for (const key of keyboardGeometry) {
           const kx = key.x * width;
           const kw = key.width * width;
           if (key.isBlack) {
@@ -116,6 +126,24 @@ export function WaterfallCanvas({
             ctx.moveTo(Math.round(kx) + 0.5, 0);
             ctx.lineTo(Math.round(kx) + 0.5, height);
             ctx.stroke();
+          }
+        }
+      }
+
+      // 2b. Subtle damper/sustain pedal regions on left margin
+      if (song.sustainEvents && song.sustainEvents.length > 0) {
+        let pedStart: number | null = null;
+        for (const ev of song.sustainEvents) {
+          if (ev.down && pedStart === null) {
+            pedStart = ev.beat;
+          } else if (!ev.down && pedStart !== null) {
+            const yBot = Math.min(hitLineY, hitLineY - (pedStart - currentBeat) * pixelsPerBeat);
+            const yTop = Math.max(0, hitLineY - (ev.beat - currentBeat) * pixelsPerBeat);
+            if (yBot > yTop) {
+              ctx.fillStyle = 'rgba(251, 191, 36, 0.24)';
+              ctx.fillRect(0, yTop, 4, yBot - yTop);
+            }
+            pedStart = null;
           }
         }
       }
@@ -185,20 +213,34 @@ export function WaterfallCanvas({
       // 5. Render luminous falling note bars (white-key notes first, black-key notes slightly on top)
       const renderPass = (blackOnly: boolean) => {
         for (const note of song.notes) {
-          const noteEnd = note.startBeat + note.durationBeats;
+          const noteEnd = note.startBeat + Math.max(note.durationBeats, note.sustainDurationBeats ?? 0);
           if (noteEnd < minVisibleBeat || note.startBeat > maxVisibleBeat) continue;
 
-          const geom = getKeyGeometry(note.midi);
+          const geom = getKeyGeometry(note.midi, keyboardRange);
           if (!geom || geom.isBlack !== blackOnly) continue;
 
           const activeForHand = noteMatchesHandMode(note, handMode);
-          const isHitting = note.startBeat <= currentBeat + 0.06 && noteEnd >= currentBeat - 0.04;
+          const isHitting = note.startBeat <= currentBeat + 0.06 && note.startBeat + note.durationBeats >= currentBeat - 0.04;
           const isWaiting = waitingSet.has(note.id);
 
-          const pad = geom.isBlack ? 1 : 1.5;
+          const pad = geom.isBlack ? 0.8 : 1.2;
           const x = geom.x * width + pad;
-          const w = Math.max(4, geom.width * width - pad * 2);
+          const w = Math.max(3, geom.width * width - pad * 2);
           const yBottom = hitLineY - (note.startBeat - currentBeat) * pixelsPerBeat;
+
+          // Subtle translucent sustain tail if damper pedal extends acoustic ring past key release
+          if (note.sustainDurationBeats && note.sustainDurationBeats > note.durationBeats + 0.05) {
+            const sustainTop = Math.max(-12, yBottom - note.sustainDurationBeats * pixelsPerBeat);
+            const keyTop = Math.max(-12, yBottom - note.durationBeats * pixelsPerBeat);
+            if (keyTop > sustainTop) {
+              ctx.save();
+              ctx.globalAlpha = activeForHand ? 0.25 : 0.08;
+              ctx.fillStyle = note.hand === 'right' ? '#38bdf8' : '#f43f8e';
+              ctx.fillRect(x + w * 0.25, sustainTop, Math.max(2, w * 0.5), keyTop - sustainTop);
+              ctx.restore();
+            }
+          }
+
           const rawH = Math.max(8, note.durationBeats * pixelsPerBeat - 2);
           const yTop = yBottom - rawH;
 
@@ -252,13 +294,11 @@ export function WaterfallCanvas({
           ctx.lineWidth = isHitting || isWaiting ? 1.3 : 0.7;
           ctx.stroke();
 
-          // Specular highlight along left edge for luminous glass feel
           if (w >= 7 && h >= 10) {
             ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
             ctx.fillRect(x + 1.5, clippedTop + 2, 1.8, Math.max(4, h - 4));
           }
 
-          // Impact bloom at the hit line
           if (isHitting && activeForHand && clippedBottom >= hitLineY - 6) {
             const cx = x + w / 2;
             const bloom = ctx.createRadialGradient(cx, hitLineY, 1, cx, hitLineY, Math.max(16, w * 1.4));
@@ -270,15 +310,14 @@ export function WaterfallCanvas({
             ctx.fill();
           }
 
-          // Optional crisp note-name / finger label inside note bar
-          if (showNoteLabels && activeForHand && h >= 18 && w >= 12) {
+          if (showNoteLabels && activeForHand && h >= 18 && w >= 10) {
             const label = note.finger ? `${midiToNoteName(note.midi)}·${note.finger}` : midiToNoteName(note.midi);
-            const compact = w < 28 ? midiToNoteName(note.midi).replace(/\d/u, '') : label;
+            const compact = w < 26 ? midiToNoteName(note.midi).replace(/\d/u, '') : label;
             ctx.fillStyle = '#090b12';
-            ctx.font = '700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+            ctx.font = '700 9px ui-monospace, SFMono-Regular, Menlo, monospace';
             ctx.textAlign = 'center';
             ctx.textBaseline = 'bottom';
-            ctx.fillText(compact, x + w / 2, clippedBottom - 3, w - 3);
+            ctx.fillText(compact, x + w / 2, clippedBottom - 3, w - 2);
           }
 
           ctx.restore();
@@ -290,7 +329,7 @@ export function WaterfallCanvas({
 
       // 6. User-played key upward light beams
       for (const midi of activeUserMidis) {
-        const geom = getKeyGeometry(midi);
+        const geom = getKeyGeometry(midi, keyboardRange);
         if (!geom) continue;
         const cx = (geom.x + geom.width / 2) * width;
         const beamGrad = ctx.createRadialGradient(cx, hitLineY, 1, cx, hitLineY, 26);
@@ -302,7 +341,7 @@ export function WaterfallCanvas({
         ctx.fill();
       }
 
-      // 7. Crisp hit-line neon rail separating waterfall from 61-key piano
+      // 7. Crisp hit-line neon rail separating waterfall from piano
       const railGrad = ctx.createLinearGradient(0, hitLineY - 2, width, hitLineY - 2);
       railGrad.addColorStop(0, '#f43f8e');
       railGrad.addColorStop(0.48, '#a855f7');
@@ -319,6 +358,7 @@ export function WaterfallCanvas({
     return () => observer.disconnect();
   }, [
     song,
+    keyboardRange,
     currentBeat,
     totalBeats,
     handMode,
@@ -344,6 +384,8 @@ export function WaterfallCanvas({
       <canvas
         ref={canvasRef}
         data-testid="neo-waterfall-canvas"
+        data-keyboard-range={keyboardRange}
+        data-current-beat={currentBeat.toFixed(2)}
         aria-label={`Neothesia falling notes waterfall for ${song.title}`}
         className="block w-full h-full"
       />

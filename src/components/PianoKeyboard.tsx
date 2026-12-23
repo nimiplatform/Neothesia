@@ -1,11 +1,12 @@
 import { useRef } from 'react';
 import {
-  KEYBOARD_61_GEOMETRY,
+  getKeyboardGeometry,
   SEMITONE_TO_KEY_LABEL,
 } from '@/core/theory';
-import type { Hand } from '@/core/types';
+import type { Hand, KeyboardRange } from '@/core/types';
 
 export interface PianoKeyboardProps {
+  readonly keyboardRange?: KeyboardRange;
   readonly activePlaybackHands: ReadonlyMap<number, Hand>;
   readonly activeUserMidis: ReadonlySet<number>;
   readonly waitingMidis: ReadonlySet<number>;
@@ -16,6 +17,7 @@ export interface PianoKeyboardProps {
 }
 
 export function PianoKeyboard({
+  keyboardRange = '88',
   activePlaybackHands,
   activeUserMidis,
   waitingMidis,
@@ -27,8 +29,9 @@ export function PianoKeyboard({
   const pointerMidiRef = useRef<number | null>(null);
   const baseC = (baseOctave + 1) * 12;
 
-  const whiteKeys = KEYBOARD_61_GEOMETRY.filter((k) => !k.isBlack);
-  const blackKeys = KEYBOARD_61_GEOMETRY.filter((k) => k.isBlack);
+  const geometry = getKeyboardGeometry(keyboardRange);
+  const whiteKeys = geometry.filter((k) => !k.isBlack);
+  const blackKeys = geometry.filter((k) => k.isBlack);
 
   const startPointerNote = (midi: number) => {
     if (pointerMidiRef.current !== null && pointerMidiRef.current !== midi) {
@@ -53,11 +56,13 @@ export function PianoKeyboard({
 
   return (
     <div
+      data-testid="neo-piano-keyboard"
+      data-key-count={geometry.length}
       className="relative w-full h-[112px] sm:h-[128px] bg-[#0a0c13] select-none shrink-0 border-t border-[#232a40]"
       onPointerLeave={stopPointerNote}
       onPointerUp={stopPointerNote}
       role="group"
-      aria-label="Interactive 61-key piano keyboard"
+      aria-label={`Interactive ${geometry.length}-key piano keyboard`}
     >
       {/* White keys layer */}
       {whiteKeys.map((key) => {
@@ -85,6 +90,7 @@ export function PianoKeyboard({
           <button
             key={key.midi}
             type="button"
+            data-midi={key.midi}
             aria-label={`Piano key ${key.noteName}`}
             onPointerDown={(e) => {
               e.preventDefault();
@@ -105,12 +111,12 @@ export function PianoKeyboard({
             }`}
           >
             {hint && (
-              <span className="text-[9px] font-bold px-1 rounded bg-slate-900/15 text-slate-800 mb-0.5 leading-tight neo-mono">
+              <span className="text-[8px] font-bold px-0.5 rounded bg-slate-900/15 text-slate-800 mb-0.5 leading-tight neo-mono">
                 {hint}
               </span>
             )}
-            {key.pitchClass === 0 && (
-              <span className="text-[9px] font-semibold text-slate-600 leading-none neo-mono">
+            {(key.pitchClass === 0 || key.midi === 21) && (
+              <span className="text-[8px] font-semibold text-slate-600 leading-none neo-mono">
                 {key.noteName}
               </span>
             )}
@@ -144,6 +150,7 @@ export function PianoKeyboard({
           <button
             key={key.midi}
             type="button"
+            data-midi={key.midi}
             aria-label={`Piano key ${key.noteName}`}
             onPointerDown={(e) => {
               e.preventDefault();
@@ -165,7 +172,7 @@ export function PianoKeyboard({
             }`}
           >
             {hint && (
-              <span className="text-[8px] font-bold text-slate-200/90 leading-none neo-mono">
+              <span className="text-[7px] font-bold text-slate-200/90 leading-none neo-mono">
                 {hint}
               </span>
             )}

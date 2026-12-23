@@ -1,5 +1,5 @@
-import { clampMidi } from './theory';
-import type { Hand, NoteEvent, PianoSong } from './types';
+import { clampMidi, normalizeTempoMap } from './theory';
+import type { Hand, NoteEvent, PianoSong, SustainEvent, TempoChange } from './types';
 
 const DEFAULT_TICKS_PER_QUARTER = 480;
 
@@ -126,7 +126,22 @@ interface RawTrackNote {
   readonly midi: number;
   readonly startTick: number;
   readonly durationTicks: number;
+  sustainEndTick: number;
   readonly velocity: number;
+}
+
+interface RawTempoEvent {
+  readonly tick: number;
+  readonly order: number;
+  readonly usPerQuarter: number;
+}
+
+interface RawSustainEvent {
+  readonly tick: number;
+  readonly order: number;
+  readonly channel: number;
+  readonly value: number;
+  readonly down: boolean;
 }
 
 function inferTrackHand(
@@ -152,7 +167,10 @@ function inferTrackHand(
 
 /**
  * Parses a binary Standard MIDI File (`.mid`, SMF Format 0 or Format 1) into a
- * playable Neothesia `PianoSong`.
+ * playable Neothesia `PianoSong`, preserving:
+ * - Full multi-tempo map (all Meta 0x51 Set Tempo events across tracks)
+ * - Damper / sustain pedal events (CC 64) and acoustic sustain hold durations
+ * - Full 88-key concert piano range (A0=21 .. C8=108)
  */
 export function parseStandardMidiFile(
   bytes: Uint8Array,
@@ -181,13 +199,14 @@ export function parseStandardMidiFile(
   const ticksPerQuarter = division;
 
   let offset = 8 + headerLength;
-  let bpm = 110;
-  let tempoFound = false;
   let timeSignature: [number, number] = [4, 4];
   let keySignature = 'C Major';
   let songTitle = '';
+  let eventSequence = 0;
 
   const rawNotes: RawTrackNote[] = [];
+  const rawTempoEvents: RawTempoEvent[] = [];
+  const rawSustainEvents: RawSustainEvent[] = [];
   const trackNames = new Map<number, string>();
 
   for (let trackIdx = 0; trackIdx < numTracks && offset + 8 <= bytes.length; trackIdx += 1) {
@@ -205,6 +224,31 @@ export function parseStandardMidiFile(
     let absTick = 0;
     let runningStatus = 0;
     const openNotes = new Map<string, { startTick: number; velocity: number }[]>();
+    const sustainDownByChannel = new Map<number, boolean>();
+    const sustainedReleasedByChannel = new Map<number, RawTrackNote[]>();
+
+    const releaseSustainedNotesForChannel = (channel: number, releaseTick: number) => {
+      const held = sustainedReleasedByChannel.get(channel);
+      if (!held || held.length === 0) return;
+      for (const note of held) {
+        note.sustainEndTick = Math.max(note.startTick + note.durationTicks, releaseTick);
+      }
+      held.length = 0;
+    };
+
+    const dampSustainedNoteOnRestrike = (channel: number, midi: number, strikeTick: number) => {
+      const held = sustainedReleasedByChannel.get(channel);
+      if (!held || held.length === 0) return;
+      for (let i = held.length - 1; i >= 0; i -= 1) {
+        if (held[i]!.midi === midi) {
+          held[i]!.sustainEndTick = Math.max(
+            held[i]!.startTick + held[i]!.durationTicks,
+            strikeTick,
+          );
+          held.splice(i, 1);
+        }
+      }
+    };
 
     while (pos < trackEnd) {
       const vlq = decodeVlq(bytes, pos);
@@ -242,12 +286,15 @@ export function parseStandardMidiFile(
               songTitle = text;
             }
           }
-        } else if (metaType === 0x51 && metaData.length >= 3 && !tempoFound) {
+        } else if (metaType === 0x51 && metaData.length >= 3) {
           const usPerQuarter =
             ((metaData[0]! << 16) | (metaData[1]! << 8) | metaData[2]!) >>> 0;
           if (usPerQuarter > 0) {
-            bpm = Math.max(40, Math.min(240, Math.round(60_000_000 / usPerQuarter)));
-            tempoFound = true;
+            rawTempoEvents.push({
+              tick: absTick,
+              order: eventSequence++,
+              usPerQuarter,
+            });
           }
         } else if (metaType === 0x58 && metaData.length >= 2) {
           const num = metaData[0]!;
@@ -290,7 +337,24 @@ export function parseStandardMidiFile(
           // Ignore General MIDI drum channel (channel index 9 / GM Ch 10)
           if (channel === 9) continue;
 
-          if (eventType === 0x90 && data2 > 0) {
+          if (eventType === 0xb0 && data1 === 64) {
+            // CC 64: Damper / Sustain Pedal (>= 64 down, < 64 up)
+            const down = data2 >= 64;
+            const prevDown = sustainDownByChannel.get(channel) ?? false;
+            sustainDownByChannel.set(channel, down);
+            rawSustainEvents.push({
+              tick: absTick,
+              order: eventSequence++,
+              channel,
+              value: data2,
+              down,
+            });
+            if (prevDown && !down) {
+              releaseSustainedNotesForChannel(channel, absTick);
+            }
+          } else if (eventType === 0x90 && data2 > 0) {
+            const pitch = clampMidi(data1);
+            dampSustainedNoteOnRestrike(channel, pitch, absTick);
             const key = `${channel}:${data1}`;
             const stack = openNotes.get(key) ?? [];
             stack.push({ startTick: absTick, velocity: data2 });
@@ -304,15 +368,22 @@ export function parseStandardMidiFile(
                 Math.round(ticksPerQuarter / 16),
                 absTick - active.startTick,
               );
-              rawNotes.push({
+              const noteRecord: RawTrackNote = {
                 trackIndex: trackIdx,
                 trackName: trackNames.get(trackIdx) ?? '',
                 channel,
                 midi: clampMidi(data1),
                 startTick: active.startTick,
                 durationTicks,
+                sustainEndTick: active.startTick + durationTicks,
                 velocity: Math.max(20, Math.min(127, active.velocity)),
-              });
+              };
+              rawNotes.push(noteRecord);
+              if (sustainDownByChannel.get(channel)) {
+                const held = sustainedReleasedByChannel.get(channel) ?? [];
+                held.push(noteRecord);
+                sustainedReleasedByChannel.set(channel, held);
+              }
             }
           }
         } else {
@@ -321,19 +392,26 @@ export function parseStandardMidiFile(
       }
     }
 
+    // Flush any remaining damper-sustained notes at track end
+    for (const channel of sustainedReleasedByChannel.keys()) {
+      releaseSustainedNotesForChannel(channel, absTick);
+    }
+
     // Flush any unterminated Note On events cleanly
     for (const [key, stack] of openNotes.entries()) {
       const [chStr, pitchStr] = key.split(':');
       const ch = Number.parseInt(chStr ?? '0', 10);
       const pitch = Number.parseInt(pitchStr ?? '60', 10);
       for (const active of stack) {
+        const durationTicks = Math.max(Math.round(ticksPerQuarter / 2), absTick - active.startTick);
         rawNotes.push({
           trackIndex: trackIdx,
           trackName: trackNames.get(trackIdx) ?? '',
           channel: ch,
           midi: clampMidi(pitch),
           startTick: active.startTick,
-          durationTicks: Math.max(Math.round(ticksPerQuarter / 2), absTick - active.startTick),
+          durationTicks,
+          sustainEndTick: active.startTick + durationTicks,
           velocity: Math.max(20, Math.min(127, active.velocity)),
         });
       }
@@ -345,6 +423,37 @@ export function parseStandardMidiFile(
   if (rawNotes.length === 0) {
     throw new Error('MIDI_NO_NOTES_FOUND');
   }
+
+  // Build deduplicated sorted tempo map across all tracks
+  rawTempoEvents.sort((a, b) => a.tick - b.tick || a.order - b.order);
+  const tempoMap: TempoChange[] = [];
+  for (const ev of rawTempoEvents) {
+    const beat = Math.round((ev.tick / ticksPerQuarter) * 10000) / 10000;
+    const rawBpm = 60_000_000 / ev.usPerQuarter;
+    const bpm = Math.max(10, Math.min(480, Math.round(rawBpm * 100) / 100));
+    const entry: TempoChange = {
+      beat,
+      bpm,
+      usPerQuarter: ev.usPerQuarter,
+    };
+    const prev = tempoMap.at(-1);
+    if (prev && Math.abs(prev.beat - beat) < 1e-9) {
+      tempoMap[tempoMap.length - 1] = entry;
+    } else {
+      tempoMap.push(entry);
+    }
+  }
+  const normalizedTempoMap = normalizeTempoMap(tempoMap[0]?.bpm ?? 120, tempoMap);
+  const initialBpm = Math.round(normalizedTempoMap[0]!.bpm);
+
+  // Build sorted sustain events
+  rawSustainEvents.sort((a, b) => a.tick - b.tick || a.order - b.order);
+  const sustainEvents: SustainEvent[] = rawSustainEvents.map((ev) => ({
+    beat: Math.round((ev.tick / ticksPerQuarter) * 10000) / 10000,
+    down: ev.down,
+    value: ev.value,
+    channel: ev.channel,
+  }));
 
   // Compute mean pitch per pitched track to infer Left vs Right hand for Format 1 files
   const trackSums = new Map<number, { sum: number; count: number }>();
@@ -381,6 +490,11 @@ export function parseStandardMidiFile(
         0.125,
         Math.round((n.durationTicks / ticksPerQuarter) * 1000) / 1000,
       );
+      const sustainTicks = Math.max(n.durationTicks, n.sustainEndTick - n.startTick);
+      const sustainDurationBeats =
+        sustainTicks > n.durationTicks
+          ? Math.round((sustainTicks / ticksPerQuarter) * 1000) / 1000
+          : undefined;
       const hand = inferTrackHand(
         n.trackIndex,
         trackNames.get(n.trackIndex) ?? n.trackName,
@@ -395,6 +509,7 @@ export function parseStandardMidiFile(
         midi: n.midi,
         startBeat,
         durationBeats,
+        ...(sustainDurationBeats !== undefined ? { sustainDurationBeats } : {}),
         hand,
         velocity: n.velocity,
       };
@@ -409,7 +524,9 @@ export function parseStandardMidiFile(
     id: `midi-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     title: cleanTitle,
     composer: 'Standard MIDI Import',
-    bpm,
+    bpm: initialBpm,
+    tempoMap: normalizedTempoMap,
+    ...(sustainEvents.length > 0 ? { sustainEvents } : {}),
     timeSignature,
     keySignature,
     difficulty,
@@ -446,17 +563,17 @@ function buildTrackChunk(events: readonly MidiTrackEvent[]): number[] {
 
 /**
  * Serializes a Neothesia `PianoSong` into a valid binary Standard MIDI File
- * (`.mid`, SMF Format 1 with separate Tempo/Conductor, Right Hand, and Left Hand tracks).
+ * (`.mid`, SMF Format 1 with separate Tempo/Conductor, Right Hand, and Left Hand tracks,
+ * preserving full multi-tempo maps and CC 64 sustain pedal events).
  */
 export function serializeStandardMidiFile(song: PianoSong): Uint8Array {
   const ppq = DEFAULT_TICKS_PER_QUARTER;
 
-  // Track 0: Conductor track (Title, Tempo, Time Signature)
   const titleBytes = encodeUtf8(song.title);
-  const usPerQuarter = Math.max(100_000, Math.min(2_000_000, Math.round(60_000_000 / Math.max(40, song.bpm))));
   const num = Math.max(1, Math.min(16, Math.round(song.timeSignature[0] || 4)));
   const den = Math.max(1, Math.round(song.timeSignature[1] || 4));
   const denPower = Math.max(0, Math.min(4, Math.round(Math.log2(den))));
+  const tempoMap = normalizeTempoMap(song.bpm, song.tempoMap);
 
   const conductorEvents: MidiTrackEvent[] = [
     {
@@ -467,6 +584,18 @@ export function serializeStandardMidiFile(song: PianoSong): Uint8Array {
     {
       tick: 0,
       order: 1,
+      bytes: [0xff, 0x58, 0x04, num, denPower, 24, 8],
+    },
+  ];
+
+  tempoMap.forEach((change, idx) => {
+    const usPerQuarter = Math.max(
+      125_000,
+      Math.min(6_000_000, Math.round(change.usPerQuarter || 60_000_000 / Math.max(10, change.bpm))),
+    );
+    conductorEvents.push({
+      tick: Math.max(0, Math.round(change.beat * ppq)),
+      order: 2 + idx,
       bytes: [
         0xff,
         0x51,
@@ -475,15 +604,15 @@ export function serializeStandardMidiFile(song: PianoSong): Uint8Array {
         (usPerQuarter >>> 8) & 0xff,
         usPerQuarter & 0xff,
       ],
-    },
-    {
-      tick: 0,
-      order: 2,
-      bytes: [0xff, 0x58, 0x04, num, denPower, 24, 8],
-    },
-  ];
+    });
+  });
 
-  const buildHandTrack = (label: string, channel: number, handNotes: readonly NoteEvent[]): number[] => {
+  const buildHandTrack = (
+    label: string,
+    channel: number,
+    handNotes: readonly NoteEvent[],
+    handSustain: readonly SustainEvent[],
+  ): number[] => {
     const nameBytes = encodeUtf8(label);
     const events: MidiTrackEvent[] = [
       {
@@ -498,6 +627,16 @@ export function serializeStandardMidiFile(song: PianoSong): Uint8Array {
         bytes: [0xc0 | (channel & 0x0f), 0x00],
       },
     ];
+
+    for (const sustain of handSustain) {
+      const tick = Math.max(0, Math.round(sustain.beat * ppq));
+      const value = Math.max(0, Math.min(127, Math.round(sustain.value)));
+      events.push({
+        tick,
+        order: sustain.down ? 2 : 4,
+        bytes: [0xb0 | (channel & 0x0f), 64, value],
+      });
+    }
 
     for (const note of handNotes) {
       const startTick = Math.max(0, Math.round(note.startBeat * ppq));
@@ -522,13 +661,16 @@ export function serializeStandardMidiFile(song: PianoSong): Uint8Array {
 
   const rightNotes = song.notes.filter((n) => n.hand === 'right');
   const leftNotes = song.notes.filter((n) => n.hand === 'left');
+  const allSustain = song.sustainEvents ?? [];
+  const rightSustain = allSustain.filter((s) => s.channel === 0 || leftNotes.length === 0);
+  const leftSustain = allSustain.filter((s) => s.channel === 1 || (s.channel !== 0 && rightNotes.length > 0));
 
   const tracks: number[][] = [buildTrackChunk(conductorEvents)];
   if (rightNotes.length > 0) {
-    tracks.push(buildHandTrack('Right Hand', 0, rightNotes));
+    tracks.push(buildHandTrack('Right Hand', 0, rightNotes, rightSustain));
   }
   if (leftNotes.length > 0) {
-    tracks.push(buildHandTrack('Left Hand', 1, leftNotes));
+    tracks.push(buildHandTrack('Left Hand', 1, leftNotes, leftSustain));
   }
 
   // MThd header (Format 1)

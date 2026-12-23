@@ -3,13 +3,51 @@ import { describe, expect, it, vi } from 'vitest';
 import type { NimiLocalAppTextTurnInput } from '@nimiplatform/sdk/app';
 import { App } from './App';
 import { createDefaultState } from './core/storage';
-import type { NimiShellElement, RequireRuntimeFn } from './nimi/runtime';
+import type { NimiAppSessionSnapshot, NimiShellElement, RequireRuntimeFn } from './nimi/runtime';
 
-function createMockShell(): NimiShellElement {
+function makeSnapshot(options: {
+  identityStatus?: 'checking' | 'signed-out' | 'unavailable' | 'signed-in';
+  viewKey?: string | null;
+  revoked?: boolean;
+}): NimiAppSessionSnapshot {
+  const identityStatus = options.identityStatus ?? 'signed-out';
+  const viewKey = options.viewKey ?? null;
+  const revoked = options.revoked ?? false;
+  return {
+    identity:
+      identityStatus === 'signed-in'
+        ? {
+            status: 'signed-in',
+            user: { displayName: 'Pianist', accountId: viewKey ?? 'acct-1' },
+            viewKey: viewKey ?? 'view-1',
+            signal: new AbortController().signal,
+          }
+        : { status: identityStatus },
+    runtime: { status: 'disconnected' },
+    busy: 'none',
+    issue: null,
+    pendingRevocation: false,
+    revoked,
+    view: viewKey ? { viewKey, scope: null } : null,
+    webView: viewKey ? { viewKey, scope: null } : null,
+  };
+}
+
+function createMockShell(initial?: NimiAppSessionSnapshot): NimiShellElement & {
+  dispatchSnapshot: (snapshot: NimiAppSessionSnapshot) => void;
+} {
   const target = new EventTarget();
-  return Object.assign(target, {
+  const shell = Object.assign(target, {
     scope: null,
-  }) as unknown as NimiShellElement;
+    snapshot: initial ?? makeSnapshot({}),
+    dispatchSnapshot(snapshot: NimiAppSessionSnapshot) {
+      shell.snapshot = snapshot;
+      target.dispatchEvent(new CustomEvent('nimi:state-change', { detail: { snapshot } }));
+    },
+  });
+  return shell as unknown as NimiShellElement & {
+    dispatchSnapshot: (snapshot: NimiAppSessionSnapshot) => void;
+  };
 }
 
 describe('Neothesia Nimi App UI, AI Coach Etude Flow & Transient Disconnect Retention', () => {
@@ -25,8 +63,11 @@ describe('Neothesia Nimi App UI, AI Coach Etude Flow & Transient Disconnect Rete
     // Zero startup runtime prompts
     expect(mockRequire).not.toHaveBeenCalled();
 
-    // Required top-level hooks
+    // Required top-level hooks & full 88-key default keyboard (A0..C8)
     expect(screen.getByTestId('neo-waterfall-canvas')).toBeInTheDocument();
+    expect(screen.getByTestId('neo-piano-keyboard')).toHaveAttribute('data-key-count', '88');
+    expect(screen.getByRole('button', { name: 'Piano key A0' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Piano key C8' })).toBeInTheDocument();
     expect(screen.getByTestId('neo-song-count')).toHaveTextContent('4');
     expect(screen.getByTestId('neo-open-ai-btn')).toBeInTheDocument();
 
@@ -167,36 +208,91 @@ describe('Neothesia Nimi App UI, AI Coach Etude Flow & Transient Disconnect Rete
     });
   });
 
-  it('retains all local songs and practice state across nimi:scope-change transient disconnect', () => {
+  it('preserves practice state on same-view transient disconnect and clears ephemeral AI coaching state on App Shell 0.28.0 revocation or account switch', async () => {
     const initial = createDefaultState();
-    const mockShell = createMockShell();
-
-    render(<App initialState={initial} shell={mockShell} />);
-
-    expect(screen.getByTestId('neo-song-count')).toHaveTextContent('4');
-    // Select Gymnopédie No. 1 before transient disconnect
-    fireEvent.click(screen.getByText('Gymnopédie No. 1'));
-    expect(
-      screen.getByTestId('neo-waterfall-canvas').getAttribute('aria-label'),
-    ).toContain('Gymnopédie No. 1');
-
-    // Simulate transient Nimi Runtime disconnect
-    act(() => {
-      mockShell.dispatchEvent(
-        new CustomEvent('nimi:scope-change', {
-          detail: {
-            scope: null,
-            retained: true,
-            reason: 'transient-disconnect',
+    const mockShell = createMockShell(
+      makeSnapshot({ identityStatus: 'signed-in', viewKey: 'view-pianist-a' }),
+    );
+    const mockRequire: RequireRuntimeFn = vi.fn(async () => ({
+      ok: true as const,
+      scope: {
+        viewKey: 'view-pianist-a',
+        signal: new AbortController().signal,
+        client: {
+          ai: {
+            text: {
+              streamTurn: async () => {
+                async function* gen() {
+                  yield {
+                    type: 'delta',
+                    text: JSON.stringify({
+                      title: 'Ephemeral Coach Draft',
+                      bpm: 92,
+                      notes: [{ midi: 60, startBeat: 0, durationBeats: 1, hand: 'right', velocity: 90 }],
+                    }),
+                  };
+                  yield { type: 'completed' };
+                }
+                return Object.assign(gen(), { cancel: async () => undefined });
+              },
+            },
           },
+        },
+      },
+    })) as unknown as RequireRuntimeFn;
+
+    render(<App initialState={initial} requireRuntimeFn={mockRequire} shell={mockShell} />);
+
+    // Select Gymnopédie No. 1 and generate an AI coach draft
+    fireEvent.click(screen.getByText('Gymnopédie No. 1'));
+    fireEvent.click(screen.getByTestId('neo-open-ai-btn'));
+    fireEvent.click(screen.getByTestId('neo-ai-sample-btn'));
+    fireEvent.click(screen.getByTestId('neo-ai-generate-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('neo-ai-apply-btn')).toBeInTheDocument();
+    });
+
+    // 1. Same-view transient disconnect preserves active piece AND AI draft
+    act(() => {
+      mockShell.dispatchSnapshot(
+        makeSnapshot({
+          identityStatus: 'signed-in',
+          viewKey: 'view-pianist-a',
+          revoked: false,
         }),
       );
     });
+    expect(screen.getByTestId('neo-ai-apply-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('neo-waterfall-canvas').getAttribute('aria-label')).toContain(
+      'Gymnopédie No. 1',
+    );
 
-    // All songs and active piece remain completely intact
+    // 2. snapshot.view === null with identity unavailable must NOT be treated as revocation
+    act(() => {
+      mockShell.dispatchSnapshot(
+        makeSnapshot({
+          identityStatus: 'unavailable',
+          viewKey: null,
+          revoked: false,
+        }),
+      );
+    });
+    expect(screen.getByTestId('neo-ai-apply-btn')).toBeInTheDocument();
+
+    // 3. Genuine revocation (snapshot.revoked === true) clears ephemeral AI coach draft while keeping songs & practice session!
+    act(() => {
+      mockShell.dispatchSnapshot(
+        makeSnapshot({
+          identityStatus: 'signed-out',
+          viewKey: null,
+          revoked: true,
+        }),
+      );
+    });
+    expect(screen.queryByTestId('neo-ai-apply-btn')).not.toBeInTheDocument();
     expect(screen.getByTestId('neo-song-count')).toHaveTextContent('4');
-    expect(
-      screen.getByTestId('neo-waterfall-canvas').getAttribute('aria-label'),
-    ).toContain('Gymnopédie No. 1');
+    expect(screen.getByTestId('neo-waterfall-canvas').getAttribute('aria-label')).toContain(
+      'Gymnopédie No. 1',
+    );
   });
 });

@@ -3,12 +3,28 @@ export type PracticeHandMode = 'both' | 'right' | 'left';
 export type SongDifficulty = 'Beginner' | 'Intermediate' | 'Advanced';
 export type SongSource = 'builtin' | 'midi' | 'ai';
 export type Locale = 'en' | 'zh';
+export type KeyboardRange = '88' | '61';
+
+export interface TempoChange {
+  readonly beat: number;
+  readonly bpm: number;
+  readonly usPerQuarter: number;
+}
+
+export interface SustainEvent {
+  readonly beat: number;
+  readonly down: boolean;
+  readonly value: number;
+  readonly channel: number;
+}
 
 export interface NoteEvent {
   readonly id: string;
   readonly midi: number;
   readonly startBeat: number;
   readonly durationBeats: number;
+  /** Acoustic hold duration when extended by damper pedal (CC 64). */
+  readonly sustainDurationBeats?: number;
   readonly hand: Hand;
   readonly velocity: number;
   readonly finger?: number;
@@ -19,6 +35,8 @@ export interface PianoSong {
   readonly title: string;
   readonly composer: string;
   readonly bpm: number;
+  readonly tempoMap?: readonly TempoChange[];
+  readonly sustainEvents?: readonly SustainEvent[];
   readonly timeSignature: readonly [number, number];
   readonly keySignature: string;
   readonly difficulty: SongDifficulty;
@@ -62,9 +80,9 @@ export interface PianoKeyGeometry {
   readonly pitchClass: number;
   readonly octave: number;
   readonly isBlack: boolean;
-  /** Normalized left offset [0..1] across the full 61-key piano width */
+  /** Normalized left offset [0..1] across the active piano width */
   readonly x: number;
-  /** Normalized width [0..1] across the full 61-key piano width */
+  /** Normalized width [0..1] across the active piano width */
   readonly width: number;
 }
 
@@ -77,5 +95,6 @@ export interface AppPersistedState {
   readonly waitMode: boolean;
   readonly showNoteLabels: boolean;
   readonly showGuidelines: boolean;
+  readonly keyboardRange: KeyboardRange;
   readonly locale: Locale;
 }

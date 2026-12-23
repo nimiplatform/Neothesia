@@ -3,6 +3,7 @@ import {
   requireNimiRuntime,
   waitForNimiShell,
   type NimiAppScope,
+  type NimiAppSessionSnapshot,
   type NimiRequireRuntimeResult,
   type NimiShellElement,
 } from '@nimiplatform/app-shell';
@@ -461,26 +462,34 @@ export function attachNeothesiaSongsIntegrationProvider(
       });
   };
 
-  const onScopeChange = (event: Event): void => {
-    const detail = (event as CustomEvent<{ scope?: NimiAppScope | null }>).detail;
-    startForScope(detail?.scope ?? null);
+  const applySnapshot = (snapshot: NimiAppSessionSnapshot | null | undefined): void => {
+    if (!snapshot || snapshot.revoked) {
+      stopCurrent();
+      return;
+    }
+    startForScope(snapshot.view?.scope ?? null);
   };
 
-  const onDisconnected = (): void => {
-    stopCurrent();
+  const onStateChange = (event: Event): void => {
+    const detail = (event as CustomEvent<{ snapshot?: NimiAppSessionSnapshot }>).detail;
+    applySnapshot(detail?.snapshot);
   };
 
-  const onRevoked = (): void => {
-    stopCurrent();
+  const onReady = (event: Event): void => {
+    const detail = (event as CustomEvent<{ snapshot?: NimiAppSessionSnapshot }>).detail;
+    applySnapshot(detail?.snapshot ?? boundShell?.snapshot);
   };
 
   const bind = (shell: NimiShellElement): void => {
     if (disposed || boundShell === shell) return;
     boundShell = shell;
-    shell.addEventListener('nimi:scope-change', onScopeChange);
-    shell.addEventListener('nimi:disconnected', onDisconnected);
-    shell.addEventListener('nimi:revoked', onRevoked);
-    startForScope(shell.scope);
+    shell.addEventListener('nimi:state-change', onStateChange);
+    shell.addEventListener('nimi:ready', onReady);
+    if (shell.snapshot) {
+      applySnapshot(shell.snapshot);
+    } else {
+      startForScope(shell.scope);
+    }
   };
 
   const immediate = options.shell ?? getNimiShell();
@@ -496,9 +505,8 @@ export function attachNeothesiaSongsIntegrationProvider(
     disposed = true;
     stopCurrent();
     if (boundShell) {
-      boundShell.removeEventListener('nimi:scope-change', onScopeChange);
-      boundShell.removeEventListener('nimi:disconnected', onDisconnected);
-      boundShell.removeEventListener('nimi:revoked', onRevoked);
+      boundShell.removeEventListener('nimi:state-change', onStateChange);
+      boundShell.removeEventListener('nimi:ready', onReady);
       boundShell = null;
     }
   };

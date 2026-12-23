@@ -420,30 +420,11 @@ export async function composeEtudeWithAi(options: {
       return { status: 'cancelled', partialText: accumulated };
     }
 
-    const finalClean = accumulated.trim();
-    if (!finalClean) {
-      return {
-        status: 'failed',
-        message: 'Model finished without returning an etude.',
-        partialText: '',
-      };
-    }
-
-    try {
-      return {
-        status: 'completed',
-        etude: parseAiEtudeResponse(finalClean),
-      };
-    } catch (parseErr) {
-      return {
-        status: 'failed',
-        message:
-          parseErr instanceof Error
-            ? `Could not parse playable etude JSON (${parseErr.message}).`
-            : 'Could not parse playable etude JSON.',
-        partialText: finalClean,
-      };
-    }
+    return {
+      status: 'failed',
+      message: 'Model stream ended before completing an etude response.',
+      partialText: accumulated.trim(),
+    };
   } catch (error) {
     if (cancelled || scope.signal.aborted || options.signal?.aborted) {
       return { status: 'cancelled', partialText: accumulated };

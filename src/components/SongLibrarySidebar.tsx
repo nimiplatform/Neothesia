@@ -102,6 +102,7 @@ export function SongLibrarySidebar({
           </div>
           <input
             ref={fileInputRef}
+            data-testid="neo-midi-file-input"
             type="file"
             accept=".mid,.midi,.json,audio/midi,audio/x-midi,application/json"
             className="hidden"
