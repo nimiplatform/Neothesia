@@ -1,3 +1,9 @@
+> **Independent Nimi adaptation** of [PolyMeilex/Neothesia](https://github.com/PolyMeilex/Neothesia)
+>
+> Nimi maintains this unofficial fork. No upstream endorsement is implied. [Report issues with this version to Nimi](https://github.com/nimiplatform/nimi/issues).
+>
+> Upstream maintainers are welcome to take over the integration. We honor requests to remove it even when the license allows continued use. [Adaptation policy](https://github.com/nimiplatform/nimi/blob/main/OPEN_SOURCE_ADAPTATIONS.md) · [ecosystem@nimi.ai](mailto:ecosystem@nimi.ai)
+
 # Neothesia (Nimi Local-First Edition)
 
 Local-first falling-notes MIDI piano practice studio for Nimi v2 (`managed-web` + `web`), built as a clean TypeScript, HTML5 Canvas, and Web Audio implementation of the [PolyMeilex/Neothesia](https://github.com/PolyMeilex/Neothesia) falling-notes MIDI practice workflow (GPL-3.0, upstream reference commit `75f277a`; does not compile or bundle the upstream Rust/wgpu engine).

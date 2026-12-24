@@ -39,6 +39,6 @@ When connected to Nimi Runtime, Neothesia passively exposes the local integratio
 
 ## Help & Upstream Project
 
-- Neothesia Nimi adaptation & issue tracker: https://github.com/nimiplatform/Neothesia/issues
+- [Nimi fork](https://github.com/nimiplatform/Neothesia) · [Report an issue](https://github.com/nimiplatform/nimi/issues)
 - Upstream Neothesia project (GPL-3.0 License): https://github.com/PolyMeilex/Neothesia
 - Upstream Neothesia releases & documentation: https://github.com/PolyMeilex/Neothesia/releases
